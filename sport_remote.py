@@ -242,9 +242,12 @@ class Bridge:
         if not (self.client and self.client.is_connected):
             await err("Not connected")
             return
+        if data and data[0] == 0xCC:   # session commands: log them so start/cancel problems can be traced
+            print(f"[bridge{self.tag}] session {bytes(data).hex(' ')}", flush=True)
         try:
             await self.client.write_gatt_char(WRITE, bytes(data), response=not self.write_no_resp)
         except Exception as e:
+            print(f"[bridge{self.tag}] write failed: {e!r}", flush=True)
             await err(f"Write failed: {e}")
 
 

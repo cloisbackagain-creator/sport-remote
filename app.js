@@ -133,6 +133,7 @@ function openBridge(asGuest){
     if (m.type==='frame') onFrame(new Uint8Array(m.data));
     else if (m.type==='frame2') onFrame2(new Uint8Array(m.data));
     else if (m.type==='status2') onStatus2(m);
+    else if (m.type==='error2') toast(`Second Carta: ${m.message}`);
     else if (m.type==='error') toast(m.message);
     else if (m.type==='status'){
       const first = bridgeState===null; onBridgeStatus(m);
@@ -1341,7 +1342,9 @@ function c2Start(){
   sessionCmd2(ACT_START, 0, {mode:m, temp:v.temp, dur:v.dur});
 }
 function onStatus2(m){
+  const first = $('c2Card').classList.contains('hidden');
   $('c2Card').classList.remove('hidden');   // only the PC host window receives status2
+  if (first && m.state==='disconnected' && store.get('c2Want', false)) bridge.send(JSON.stringify({type:'connect2'}));
   const was = c2State;
   c2State = m.state; if (m.name) c2Name = m.name;
   if (m.state==='connected' && was!=='connected'){ setTimeout(syncClock2, 400); toast(`${c2Name || 'Second Carta'} connected`); }
@@ -1384,6 +1387,10 @@ $('ptiles2').onclick = e => {
   const m = c2Mode(), p = presets2(m)[+b.dataset.p2]; if (!p) return;
   sessionCmd2(ACT_SET, 0, {mode:m, temp:p.temp, dur:p.dur});
 };
-$('c2Btn').onclick = () => bridge && bridge.send(JSON.stringify({type: c2State==='disconnected' ? 'connect2' : 'disconnect2'}));
+$('c2Btn').onclick = () => {
+  const want = c2State==='disconnected';
+  store.set('c2Want', want);   // reconnect it by itself after a reload or app restart
+  bridge && bridge.send(JSON.stringify({type: want ? 'connect2' : 'disconnect2'}));
+};
 $('c2Link').onclick = () => { c2Linked = !c2Linked; store.set('c2Linked', c2Linked); render2(); if (S) render(); };
 $('c2Go').onclick = () => S2 && (S2.remaining > 0 ? sessionCmd2(ACT_CANCEL, 0) : c2Start());

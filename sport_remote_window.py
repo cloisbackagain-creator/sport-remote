@@ -60,6 +60,9 @@ class SportRemote(Gtk.Application):
         view.connect("load-failed", self.on_load_failed)
         view.get_network_session().connect("download-started", self.on_download)
         view.load_uri(URL)
+        # If the bridge stops while the window is open (crash, restart), start it again; the page
+        # reloads by itself once it answers.
+        GLib.timeout_add_seconds(3, self.keep_bridge)
 
         # A bare WebView has no browser shortcuts; add reload. Capture phase so the page can't swallow them.
         keys = Gtk.ShortcutController()
@@ -76,6 +79,13 @@ class SportRemote(Gtk.Application):
 
         win.set_child(view)
         win.present()
+
+    def keep_bridge(self):
+        now = time.monotonic()
+        if not bridge_up() and now - getattr(self, "_started", 0) > 8:
+            self._started = now
+            start_bridge()
+        return True
 
     def on_close(self, _win):
         self.quit()
