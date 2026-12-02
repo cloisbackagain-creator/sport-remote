@@ -5,7 +5,9 @@ Runs with the *system* Python, which has the GTK/WebKit bindings. It shows the U
 bridge (sport_remote.py) on http://localhost:8766, forwards the page's notifications to the
 desktop, and saves exported files (CSV, diagnostics) to ~/Downloads.
 """
+import fcntl
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -137,5 +139,37 @@ class SportRemote(Gtk.Application):
         return True
 
 
+LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "sport-remote-window.lock")
+
+
+def single_instance():
+    """Only one window may run: extra windows would each send commands to the Cartas.
+    GTK's own single-instance check didn't hold here, so use a lock file. A second launch
+    asks the running window to come to the front, then exits."""
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            os.kill(int(os.pread(fd, 16, 0).decode().strip()), signal.SIGUSR2)
+        except (ValueError, OSError):
+            pass
+        sys.exit(0)
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, str(os.getpid()).encode(), 0)
+    return fd   # keep open: the lock lasts as long as this process
+
+
 if __name__ == "__main__":
-    sys.exit(SportRemote().run([a for a in sys.argv if a != "--debug"]))
+    _lock = single_instance()
+    app = SportRemote()
+    # SIGUSR2, not SIGUSR1: WebKit uses SIGUSR1 for its garbage collector
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        add_signal = GLibUnix.signal_add
+    except (ImportError, ValueError):
+        add_signal = GLib.unix_signal_add
+    add_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR2,
+                         lambda: (app.get_windows() and app.get_windows()[0].present(), True)[1])
+    sys.exit(app.run([a for a in sys.argv if a != "--debug"]))
