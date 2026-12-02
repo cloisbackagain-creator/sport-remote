@@ -72,10 +72,17 @@ class SportRemote(Gtk.Application):
 
         # Closing the window quits the app (and with it, the page's link to the bridge),
         # even if WebKit is still holding something open.
-        win.connect("close-request", lambda _w: (self.quit(), False)[1])
+        win.connect("close-request", self.on_close)
 
         win.set_child(view)
         win.present()
+
+    def on_close(self, _win):
+        self.quit()
+        # WebKit can keep the process alive after the window is gone (old windows were found
+        # lingering for days); make sure it really exits.
+        GLib.timeout_add(1500, lambda: os._exit(0))
+        return False
 
     # This window only ever shows Sport Remote: refuse navigation to anything else, and popups.
     def on_policy(self, _view, decision, kind):
