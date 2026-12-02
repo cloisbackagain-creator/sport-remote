@@ -43,10 +43,10 @@ function decodeStatus(b){
    Header 0x55 flower°F, 0x33 conc°F, 0x44 flower°C, 0x22 conc°C; then 5 × [tempHi tempLo dur]. */
 const PRESET_HDR = {0x55:'flowerF', 0x33:'concentrateF', 0x44:'flowerC', 0x22:'concentrateC'};
 const PRESETS = {};
-function decodePresets(b){
+function decodePresets(b, into=PRESETS){
   const key = PRESET_HDR[b[0]];
   if (!key || b[1]!==0x12 || b.length<18 || b[17]!==b[0]) return false;
-  PRESETS[key] = [0,1,2,3,4].map(i => ({temp:(b[2+i*3]<<8)|b[3+i*3], dur:b[4+i*3]}));
+  into[key] = [0,1,2,3,4].map(i => ({temp:(b[2+i*3]<<8)|b[3+i*3], dur:b[4+i*3]}));
   return true;
 }
 
@@ -82,6 +82,8 @@ function ledCmd(slot, p){
 /* ---------- State ---------- */
 let dev = null, chr = null, writeQ = Promise.resolve(), demo = null;
 let S = null;              // last decoded status
+let S2 = null, c2State = 'disconnected', c2Name = '', c2MaxRem = 0;   // second Carta (see the end of the file)
+const PRESETS2 = {};
 let mode = 'concentrate';  // UI-selected mode
 let pending = null;        // session edits not yet confirmed by device {mode,temp,dur,until}
 let ledEditSlot = null;    // LED slot shown in the editor
@@ -89,6 +91,7 @@ let ledPendingUntil = 0;   // ignore device LED echoes briefly while the user is
 let wantConnected = false;
 const store = { get(k,d){try{const v=localStorage.getItem('cs.'+k);return v==null?d:JSON.parse(v)}catch{return d}},
                 set(k,v){try{localStorage.setItem('cs.'+k,JSON.stringify(v))}catch{}} };
+let c2Linked = store.get('c2Linked', true);   // second Carta starts/cancels with the first
 
 /* ---------- Transport ---------- */
 const $ = id => document.getElementById(id);
@@ -128,6 +131,8 @@ function openBridge(asGuest){
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.type==='frame') onFrame(new Uint8Array(m.data));
+    else if (m.type==='frame2') onFrame2(new Uint8Array(m.data));
+    else if (m.type==='status2') onStatus2(m);
     else if (m.type==='error') toast(m.message);
     else if (m.type==='status'){
       const first = bridgeState===null; onBridgeStatus(m);
@@ -471,7 +476,7 @@ function render(){
   $('btnStart').classList.toggle('hidden', heating);
   $('runRow').classList.toggle('hidden', !heating);
   $('btnStart').disabled = S.atomizer==='none';
-  $('btnStart').textContent = S.atomizer==='none' ? 'Attach an atomizer' : `Start ${S.atomizer}`;
+  $('btnStart').textContent = S.atomizer==='none' ? 'Attach an atomizer' : c2Together() && S2.remaining===0 ? 'Start both' : `Start ${S.atomizer}`;
   renderControls();
   renderLights();
 }
@@ -607,7 +612,7 @@ function runKey(id){
   if (!S) return false;
   const v = curSet(mode), step = S.unit==='C' ? 1 : 5;
   switch (id){
-    case 'start': S.remaining > 0 ? sessionCmd(ACT_CANCEL, 0) : $('btnStart').click(); break;
+    case 'start': S.remaining > 0 ? $('btnCancel').click() : $('btnStart').click(); break;
     case 'add': if (S.remaining > 0) $('btnAdd').click(); break;
     case 'tUp': edit(+v.temp + step, v.dur); break;
     case 'tDown': edit(+v.temp - step, v.dur); break;
@@ -1055,9 +1060,10 @@ $('btnStart').onclick = () => {
   if (S.atomizer!==mode){ toast(`Device has a ${S.atomizer} atomizer attached`); mode=S.atomizer; render(); return; }
   const v = curSet(mode);
   sessionCmd(ACT_START, 0, {mode, temp:+v.temp, dur:+v.dur});
+  if (c2Together()) c2Start();
   navigator.vibrate?.(30);
 };
-$('btnCancel').onclick = () => sessionCmd(ACT_CANCEL, 0);
+$('btnCancel').onclick = () => { sessionCmd(ACT_CANCEL, 0); if (c2Together() && S2.remaining > 0) sessionCmd2(ACT_CANCEL, 0); };
 $('btnAdd').onclick = () => {
   if (!S) return; const m=S.atomizer, v=curDevice(m);
   sessionCmd(ACT_ADD, 10, {mode:m, temp:v.temp, dur:v.dur+10});
@@ -1303,3 +1309,81 @@ class Demo{
       s.bat,(s.led<<4)|(s.bri??8),s.fD,s.cD,(s.lock<<4)|s.chg,(s.vib<<4)|s.save,0,0x99]));
   }
 }
+
+/* ---------- Second Carta (PC bridge only) ----------
+   The bridge can hold a second link; its frames arrive as frame2/status2 and writes go out as write2.
+   Shows its temperature and presets, and with "Together" on, Start/Cancel act on both Cartas. */
+const send2 = bytes => bridge && bridge.send(JSON.stringify({type:'write2', data:[...bytes]}));
+const c2Together = () => c2Linked && !!S2 && c2State==='connected';
+const presets2 = m => (S2 && PRESETS2[m+S2.unit]) || [];
+const c2Mode = () => S2 && S2.atomizer!=='none' ? S2.atomizer : 'flower';
+function c2Cur(m){
+  const rank = m==='flower' ? S2.flowerRank : S2.concRank, p = presets2(m)[rank-1];
+  return p ? {...p, rank} : {temp: m==='flower'?S2.flowerTemp:S2.concTemp, dur: m==='flower'?S2.flowerDur:S2.concDur, rank:0};
+}
+function syncClock2(){
+  const d = new Date(), y = d.getUTCFullYear();
+  send2([0xDD,0x0C,hi(y),lo(y),d.getUTCMonth()+1,d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes(),0,0,0,0xDD]);
+}
+function sessionCmd2(action, extra=0, override={}){
+  if (!S2) return;
+  const unit = S2.unit==='C' ? UNIT_C : UNIT_F, rank = (m,t,d) => presets2(m).findIndex(p => p.temp===t && p.dur===d) + 1;
+  let fT=S2.flowerTemp, cT=S2.concTemp, fD=S2.flowerDur, cD=S2.concDur, fR=S2.flowerRank, cR=S2.concRank;
+  if (override.mode==='flower'){ fT=override.temp; fD=override.dur; fR=rank('flower',fT,fD); }
+  if (override.mode==='concentrate'){ cT=override.temp; cD=override.dur; cR=rank('concentrate',cT,cD); }
+  send2([0xCC,0x10,hi(fT),lo(fT),hi(cT),lo(cT),unit,hi(fD),lo(fD),hi(cD),lo(cD),fR,cR,action,extra,0xCC]);
+}
+function c2Start(){
+  if (!S2) return;
+  if (S2.atomizer==='none'){ toast('Second Carta has no atomizer attached'); return; }
+  if (S2.remaining > 0) return;
+  const m = S2.atomizer, v = c2Cur(m);
+  sessionCmd2(ACT_START, 0, {mode:m, temp:v.temp, dur:v.dur});
+}
+function onStatus2(m){
+  $('c2Card').classList.remove('hidden');   // only the PC host window receives status2
+  const was = c2State;
+  c2State = m.state; if (m.name) c2Name = m.name;
+  if (m.state==='connected' && was!=='connected'){ setTimeout(syncClock2, 400); toast(`${c2Name || 'Second Carta'} connected`); }
+  if (m.state!=='connected'){ S2 = null; if (was==='connected') toast('Second Carta disconnected'); }
+  $('c2Note').textContent = m.state==='connected' ? '' : m.state==='disconnected' ? 'Turn on a second Carta, then Connect.'
+    : m.message || (m.state==='scanning' ? 'Looking for a second Carta…' : m.state==='connecting' ? 'Connecting…' : '');
+  render2();
+}
+function onFrame2(b){
+  if (decodePresets(b, PRESETS2)){ render2(); return; }
+  const s = decodeStatus(b);
+  if (!s) return;
+  if (s.remaining===0) c2MaxRem = 0; else c2MaxRem = Math.max(c2MaxRem, s.remaining);
+  const startedOrStopped = !S2 || (S2.remaining===0) !== (s.remaining===0);
+  S2 = s; render2();
+  if (startedOrStopped && S) render();   // "Start both" label
+}
+function render2(){
+  const on = c2State==='connected';
+  $('c2Name').textContent = c2Name || 'Second Carta';
+  $('c2Btn').textContent = on || c2State==='scanning' || c2State==='connecting' || c2State==='waiting' || c2State==='reconnecting' ? (on ? 'Disconnect' : 'Stop') : 'Connect';
+  $('c2Link').classList.toggle('on', c2Linked); $('c2Link').setAttribute('aria-pressed', c2Linked);
+  $('c2Body').classList.toggle('hidden', !(on && S2));
+  if (!(on && S2)) return;
+  const m = c2Mode(), v = c2Cur(m), running = S2.remaining > 0;
+  $('c2Set').textContent = `${S2.atomizer==='none' ? '--' : v.temp}°${S2.unit}`;
+  $('c2Now').textContent = `now ${S2.temp}°`;
+  $('c2Bat').textContent = `${S2.charging ? '⚡' : '🔋'}${S2.battery}%`;
+  $('c2State').textContent = S2.atomizer==='none' ? 'No atomizer' : !running ? 'Idle' : S2.remaining < c2MaxRem ? `Ready · ${fmtTime(S2.remaining)}` : 'Heating';
+  const list = presets2(m);
+  setHTML($('ptiles2'), list.length ? list.map((p,i)=>`<button class="${v.rank===i+1?'sel':''}" style="--pc:${PCOL[i+1]}" data-p2="${i}" aria-label="Second Carta ${esc(pname(m,i))}: ${p.temp} degrees">
+      <span class="pn">${esc(pname(m,i))}</span><span class="pt">${p.temp}°</span><span class="pd">${fmtTime(p.dur)}</span></button>`).join('')
+    : [1,2,3,4,5].map(i=>`<button disabled style="--pc:${PCOL[i]}"><span class="pn">P${i}</span><span class="pt">--</span><span class="pd">--</span></button>`).join(''));
+  $('c2Go').textContent = running ? 'Cancel' : 'Start';
+  $('c2Go').className = running ? 'danger' : 'ghost';
+  $('c2Go').disabled = S2.atomizer==='none';
+}
+$('ptiles2').onclick = e => {
+  const b = e.target.closest('[data-p2]'); if (!b || !S2) return;
+  const m = c2Mode(), p = presets2(m)[+b.dataset.p2]; if (!p) return;
+  sessionCmd2(ACT_SET, 0, {mode:m, temp:p.temp, dur:p.dur});
+};
+$('c2Btn').onclick = () => bridge && bridge.send(JSON.stringify({type: c2State==='disconnected' ? 'connect2' : 'disconnect2'}));
+$('c2Link').onclick = () => { c2Linked = !c2Linked; store.set('c2Linked', c2Linked); render2(); if (S) render(); };
+$('c2Go').onclick = () => S2 && (S2.remaining > 0 ? sessionCmd2(ACT_CANCEL, 0) : c2Start());

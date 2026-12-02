@@ -109,6 +109,15 @@ header h1{font-size:16px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text
 .phead button{padding:4px 10px;font-size:12px;border-radius:99px;background:transparent;border:1px solid var(--line);color:var(--dim)}
 .phead button.on{border-color:var(--accent);color:var(--accent)}
 .phead .save{border-color:var(--accent);color:var(--accent);font-weight:650}
+.c2head{display:flex;align-items:center;gap:8px}
+.c2head b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+.c2head button{padding:6px 10px;font-size:12px;flex:none}
+#c2Link.on{border-color:var(--accent);color:var(--accent)}
+.c2line{display:flex;gap:12px;align-items:baseline;margin-top:8px;flex-wrap:wrap}
+.c2line #c2Set{font-size:24px;font-weight:700}
+.c2line #c2Now,.c2line #c2Bat{color:var(--dim);font-size:13px}
+.c2line #c2State{margin-left:auto;font-size:13px;font-weight:600}
+#c2Go{margin-top:8px;width:100%;padding:9px}
 .ptiles{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:6px}
 .ptiles button{position:relative;padding:7px 2px 6px;border:1px solid var(--line);background:var(--card2);border-radius:12px;display:flex;flex-direction:column;align-items:center;gap:1px;min-width:0}
 .ptiles .pn{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--dim);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 3px}
@@ -281,6 +290,20 @@ body.guest .actions .row3{grid-template-columns:1fr 1fr}
       <div class="lastline num"><span id="lastLine"></span><span id="curveTip"></span></div>
       <div class="prog" id="prog"><i id="progBar"></i></div>
       <div class="facts"><span id="factAtom">--</span><span id="factStatus">--</span></div>
+    </div>
+
+    <div class="card hostOnly hidden" id="c2Card" aria-label="Second Carta">
+      <div class="c2head">
+        <span class="lbl">2nd</span><b id="c2Name">Second Carta</b>
+        <button class="ghost" id="c2Link" aria-pressed="false" title="Start and cancel both Cartas together">🔗 Together</button>
+        <button class="ghost" id="c2Btn">Connect</button>
+      </div>
+      <div id="c2Body" class="hidden">
+        <div class="c2line num"><span id="c2Set">--°</span><span id="c2Now"></span><span id="c2Bat"></span><span id="c2State">--</span></div>
+        <div class="ptiles" id="ptiles2"></div>
+        <button class="ghost" id="c2Go">Start</button>
+      </div>
+      <div class="note" id="c2Note" style="text-align:left">Turn on a second Carta, then Connect.</div>
     </div>
 
     <div class="card">

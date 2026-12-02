@@ -77,15 +77,24 @@ def is_carta(d, ad):
     return any(v[:3] in (b"{S3", b"{D9", b"{E5") for v in ad.manufacturer_data.values())
 
 
+SCAN_LOCK = asyncio.Lock()   # BlueZ allows one discovery at a time: the two links take turns scanning
+
+
 class Bridge:
-    def __init__(self):
+    """One Carta link. `bridge` is the main one (guests, relay, sharing); `bridge2` is an optional
+    second Carta for the host window only. Its messages carry a "2" suffix (status2, frame2, info2)."""
+
+    def __init__(self, tag=""):
+        self.tag = tag
+        self.other: "Bridge | None" = None   # the other link: never grab the Carta it holds
+        self.addr = None
         self.clients: dict[web.WebSocketResponse, dict] = {}   # ws -> {"role": host|control|watch, ...}
         self.client: BleakClient | None = None
         self.name = ""
         self.want = False           # someone wants a connection (drives auto-reconnect)
         self.write_no_resp = True
         self.task: asyncio.Task | None = None
-        self.state = {"type": "status", "state": "disconnected"}
+        self.state = {"type": "status" + tag, "state": "disconnected"}
         self.relay: web.WebSocketResponse | None = None   # guest page carrying the Bluetooth link
         self.relay_name = ""
 
@@ -100,6 +109,12 @@ class Bridge:
             self.clients.pop(ws, None)
 
     async def broadcast(self, msg):
+        if self.tag:
+            msg = {**msg, "type": msg["type"] + self.tag}
+            if msg["type"] == "status" + self.tag:
+                self.state = msg
+            await self.to_hosts(msg)
+            return
         if msg.get("type") == "status":
             self.state = msg
         await self.send_to(list(self.clients), msg)
@@ -111,13 +126,16 @@ class Bridge:
         return sum(c["role"] == "host" for c in self.clients.values())
 
     async def status(self, state, **extra):
-        print(f"[bridge] {state} {extra.get('message', '')}".rstrip(), flush=True)
+        print(f"[bridge{self.tag}] {state} {extra.get('message', '')}".rstrip(), flush=True)
         await self.broadcast({"type": "status", "state": state, "name": self.name, **extra})
 
     # ---- BLE ----
     async def find_device(self):
         await self.status("scanning")
-        return await BleakScanner.find_device_by_filter(is_carta, timeout=8.0)
+        def mine(d, ad):
+            return is_carta(d, ad) and not (self.other and self.other.addr == d.address)
+        async with SCAN_LOCK:
+            return await BleakScanner.find_device_by_filter(mine, timeout=8.0)
 
     async def connect_loop(self):
         """Keep the Carta connected for as long as a window wants it: wait for it to be
@@ -136,6 +154,7 @@ class Bridge:
                     await asyncio.sleep(2)
                     continue
                 self.name = dev.name or "CARTA SPORT"
+                self.addr = dev.address
                 await self.status("connecting")
                 done = asyncio.Event()
                 client = BleakClient(dev, disconnected_callback=lambda _c: done.set())
@@ -148,10 +167,12 @@ class Bridge:
                 await self.status("connected")
                 await done.wait()           # until the link drops (sleep, power off, out of range)
                 self.client = None
+                self.addr = None
                 if self.want:
                     await self.status("waiting", message="Carta disconnected. Reconnecting when it's back.")
             except Exception as e:  # BLE errors are many and varied; report and retry
                 self.client = None
+                self.addr = None
                 attempt += 1
                 await self.status("reconnecting", message=str(e))
                 await asyncio.sleep(min(2 * attempt, 8))
@@ -228,6 +249,9 @@ class Bridge:
 
 
 bridge = Bridge()
+bridge2 = Bridge("2")
+bridge2.clients = bridge.clients
+bridge.other, bridge2.other = bridge2, bridge
 
 
 # ---------- Guests (invite links) ----------
@@ -426,6 +450,7 @@ async def ws_handler(request):
     await ws.prepare(request)
     bridge.clients[ws] = {"role": "host"}
     await ws.send_json(bridge.state)
+    await ws.send_json(bridge2.state)
     async for msg in ws:
         if msg.type != WSMsgType.TEXT:
             continue
@@ -442,6 +467,14 @@ async def ws_handler(request):
             await bridge.info()
         elif t == "write" and isinstance(m.get("data"), list):
             await bridge.write([int(b) & 0xFF for b in m["data"]])
+        elif t == "connect2":
+            await bridge2.connect()
+        elif t == "disconnect2":
+            await bridge2.disconnect()
+        elif t == "info2":
+            await bridge2.info()
+        elif t == "write2" and isinstance(m.get("data"), list):
+            await bridge2.write([int(b) & 0xFF for b in m["data"]])
         elif t == "reclaim":           # use the PC's own Bluetooth again
             await bridge.release_relay()
             await bridge.connect()
@@ -566,12 +599,13 @@ async def idle_watchdog(stop: asyncio.Event):
     while True:
         await asyncio.sleep(1)
         idle = 0 if bridge.hosts() else idle + 1
-        if idle == RELEASE_SECONDS and (bridge.want or bridge.relay or tunnel.running):
+        if idle == RELEASE_SECONDS and (bridge.want or bridge.relay or bridge2.want or tunnel.running):
             # the window is closed: stop holding the Carta so a phone can use it right away
             print("[bridge] window closed, releasing the Carta", flush=True)
             await tunnel.stop()
             await kick_guests()
             await bridge.disconnect()
+            await bridge2.disconnect()
         if idle >= IDLE_EXIT_SECONDS:
             print("[bridge] no open windows, shutting down", flush=True)
             stop.set()
@@ -621,6 +655,7 @@ async def serve(open_browser: bool):
     watchdog.cancel()
     await tunnel.stop()
     await bridge.disconnect()
+    await bridge2.disconnect()
     for ws in list(bridge.clients):
         await ws.close()
     for runner in runners:
