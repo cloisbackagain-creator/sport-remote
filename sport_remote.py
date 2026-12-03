@@ -145,6 +145,13 @@ class Bridge:
             if self.relay:              # a guest's phone holds the Carta; the PC can't connect anyway
                 await asyncio.sleep(1)
                 continue
+            # The second link only looks once the first Carta is connected; otherwise, with one
+            # Carta on, it would grab it and leave the main screen stuck on Connect.
+            if self.tag and not (self.other and self.other.addr):
+                if self.state.get("state") != "waiting":
+                    await self.status("waiting", message="Waiting for the first Carta to connect.")
+                await asyncio.sleep(1)
+                continue
             try:
                 dev = await self.find_device()
                 if self.relay:
