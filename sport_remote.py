@@ -88,6 +88,7 @@ class Bridge:
         self.tag = tag
         self.other: "Bridge | None" = None   # the other link: never grab the Carta it holds
         self.addr = None
+        self.home = None   # last Carta this link connected to; kept after it drops
         self.clients: dict[web.WebSocketResponse, dict] = {}   # ws -> {"role": host|control|watch, ...}
         self.client: BleakClient | None = None
         self.name = ""
@@ -133,7 +134,11 @@ class Bridge:
     async def find_device(self):
         await self.status("scanning")
         def mine(d, ad):
-            return is_carta(d, ad) and not (self.other and self.other.addr == d.address)
+            if not is_carta(d, ad) or not self.other:
+                return is_carta(d, ad)
+            # The second link also skips the first link's Carta while it's asleep or reconnecting,
+            # or it would grab it the moment it drops.
+            return d.address not in (self.other.addr, self.other.home if self.tag else None)
         async with SCAN_LOCK:
             return await BleakScanner.find_device_by_filter(mine, timeout=8.0)
 
@@ -147,7 +152,7 @@ class Bridge:
                 continue
             # The second link only looks once the first Carta is connected; otherwise, with one
             # Carta on, it would grab it and leave the main screen stuck on Connect.
-            if self.tag and not (self.other and self.other.addr):
+            if self.tag and not (self.other and self.other.home):
                 if self.state.get("state") != "waiting":
                     await self.status("waiting", message="Waiting for the first Carta to connect.")
                 await asyncio.sleep(1)
@@ -161,7 +166,7 @@ class Bridge:
                     await asyncio.sleep(2)
                     continue
                 self.name = dev.name or "CARTA SPORT"
-                self.addr = dev.address
+                self.addr = self.home = dev.address
                 await self.status("connecting")
                 done = asyncio.Event()
                 client = BleakClient(dev, disconnected_callback=lambda _c: done.set())
