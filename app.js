@@ -1064,7 +1064,8 @@ $('btnStart').onclick = () => {
   if (c2Together()) c2Start();
   navigator.vibrate?.(30);
 };
-$('btnCancel').onclick = () => { sessionCmd(ACT_CANCEL, 0); if (c2Together() && S2.remaining > 0) sessionCmd2(ACT_CANCEL, 0); };
+// Cancel always stops both Cartas, whether or not they are linked.
+$('btnCancel').onclick = () => { sessionCmd(ACT_CANCEL, 0); if (S2 && c2State==='connected') sessionCmd2(ACT_CANCEL, 0); };
 $('btnAdd').onclick = () => {
   if (!S) return; const m=S.atomizer, v=curDevice(m);
   sessionCmd(ACT_ADD, 10, {mode:m, temp:v.temp, dur:v.dur+10});

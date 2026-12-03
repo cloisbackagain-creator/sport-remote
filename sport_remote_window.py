@@ -90,11 +90,10 @@ class SportRemote(Gtk.Application):
         return True
 
     def on_close(self, _win):
-        self.quit()
-        # WebKit can keep the process alive after the window is gone (old windows were found
-        # lingering for days); make sure it really exits.
-        GLib.timeout_add(1500, lambda: os._exit(0))
-        return False
+        # Exit right away. quit() + a timer wasn't enough: the main loop stopped, the timer never
+        # fired, and WebKit teardown hung with the single-instance lock held, so new launches
+        # only signalled the dead process and the app wouldn't open.
+        os._exit(0)
 
     # This window only ever shows Sport Remote: refuse navigation to anything else, and popups.
     def on_policy(self, _view, decision, kind):
@@ -172,4 +171,5 @@ if __name__ == "__main__":
         add_signal = GLib.unix_signal_add
     add_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR2,
                          lambda: (app.get_windows() and app.get_windows()[0].present(), True)[1])
-    sys.exit(app.run([a for a in sys.argv if a != "--debug"]))
+    app.run([a for a in sys.argv if a != "--debug"])
+    os._exit(0)
